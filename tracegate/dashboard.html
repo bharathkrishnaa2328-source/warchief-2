@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>TraceGate SOC</title>
+<style>
+:root{--bg:#f6f7f5;--panel:#fff;--ink:#1c2421;--soft:#5f6b66;--line:#dfe4e1;--ALLOW:#3d7a5c;--MONITOR:#2f6690;--STEP_UP:#a86400;--BLOCK:#b3362b}
+@media(prefers-color-scheme:dark){:root{--bg:#131816;--panel:#1b211f;--ink:#e6ebe8;--soft:#98a49f;--line:#2e3734;--ALLOW:#77bd98;--MONITOR:#7db4dc;--STEP_UP:#e5a54b;--BLOCK:#f0857a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:24px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:17px;margin:0}h2{font-size:15px;margin:0 0 8px}#seal{margin-left:auto;font-weight:600}
+nav{display:flex;gap:8px;flex-wrap:wrap}button,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{outline:2px solid currentColor}button b{font-variant-numeric:tabular-nums;margin-left:6px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 400px;height:calc(100vh - 62px)}@media(max-width:900px){main{display:block}}
+#list{overflow:auto}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{position:sticky;top:0;background:var(--bg);color:var(--soft);font-weight:500}tbody tr{cursor:pointer}tbody tr:hover,tr.on{background:var(--panel)}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}.d{font-weight:650;white-space:nowrap}td.r{max-width:0;width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
+aside{border-left:1px solid var(--line);background:var(--panel);padding:18px;overflow:auto}dt{color:var(--soft);margin-top:12px}dd{margin:2px 0;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);padding:10px;border-radius:6px;margin:4px 0;font-size:12px}
+</style>
+<header><h1>TraceGate SOC</h1><nav id="filters"></nav><select id="agent" aria-label="Agent"><option value="">All agents</option></select><span id="seal">Checking log</span></header>
+<main><div id="list"><table><thead><tr><th>Time<th>Agent<th>Action<th>Decision<th>Trust<th>Risk<th>Reason</thead><tbody id="rows"></tbody></table></div>
+<aside id="detail"><h2>No event selected</h2><p>Select an event to see why it was decided that way.</p></aside></main>
+<script>
+// All event content is untrusted: it is only ever inserted as text, never as HTML.
+const $=s=>document.getElementById(s),el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+const NAMES={ALLOW:"Allowed",MONITOR:"Monitored",STEP_UP:"Step-up",BLOCK:"Blocked"};let events=[],want="",sel=null;
+const label=e=>NAMES[e.decision]+(e.decision=="STEP_UP"?(e.approved?", approved":", denied"):"");
+function draw(){
+  const f=$("filters");f.replaceChildren();
+  for(const k in NAMES){const b=el("button",NAMES[k]);b.style.color=`var(--${k})`;b.setAttribute("aria-pressed",want==k);b.append(el("b",events.filter(e=>e.decision==k&&e.type=="tool_call").length));b.onclick=()=>{want=want==k?"":k;draw()};f.append(b)}
+  for(const a of new Set(events.map(e=>e.agent)))if(![...$("agent").options].some(o=>o.value==a)){const o=el("option",a);o.value=a;$("agent").append(o)}
+  const rows=$("rows");rows.replaceChildren();
+  for(const e of [...events].reverse()){if(want&&(e.decision!=want||e.type!="tool_call")||$("agent").value&&e.agent!=$("agent").value)continue;
+    const tr=el("tr",null,sel==e.seq?"on":"");tr.tabIndex=0;tr.append(el("td",new Date(e.ts).toLocaleTimeString(),"n"),el("td",e.agent),el("td",e.tool));
+    const d=el("td",e.type=="system"?"System":label(e),"d");if(e.type!="system")d.style.color=`var(--${e.decision})`;
+    tr.append(d,el("td",e.trust_score??"","n"),el("td",e.risk_score??"","n"),el("td",e.reason,"r"));tr.onclick=()=>{sel=e.seq;show(e);draw()};tr.onkeydown=k=>{if(k.key=="Enter")tr.onclick()};rows.append(tr)}}
+function show(e){const a=$("detail"),dl=el("dl");a.replaceChildren(el("h2",`${e.agent}: ${e.tool}`),dl);
+  const add=(k,v,pre)=>{if(v==null||v===""||Array.isArray(v)&&!v.length)return;dl.append(el("dt",k));const dd=el("dd");dd.append(pre?el("pre",typeof v=="string"?v:JSON.stringify(v,null,2)):document.createTextNode(Array.isArray(v)?v.join(", "):v));dl.append(dd)};
+  add("Decision",e.type=="system"?"System event":label(e));add("Why",e.reason);add("What to do instead",e.remediation);add("Trust and risk",e.trust_score!=null?`${e.trust_score} / ${e.risk_score}`:null);
+  add("Resource",e.resource&&`${e.resource} (${e.classification??"unclassified"})`);add("Signals",e.signals);add("Changes the broker made",e.modifications);add("Arguments",e.args,1);
+  for(const v of e.evidence??[])add(`Passage found in ${v.source}`,v.text,1);add("Run",e.run_id);add("Record hash",e.hash)}
+$("agent").onchange=draw;
+async function poll(){try{const n=await(await fetch("/events")).json();if(n.length&&n.at(-1).hash!=events.at(-1)?.hash){events=n;draw()}}catch{}setTimeout(poll,1000)}
+async function seal(){try{const v=await(await fetch("/verify")).json();$("seal").textContent=v.ok?"Log intact":"Log tampered";$("seal").title=v.message;$("seal").style.color=v.ok?"var(--ALLOW)":"var(--BLOCK)"}catch{$("seal").textContent="Dashboard offline"}setTimeout(seal,10000)}
+poll();seal();
+</script></html>

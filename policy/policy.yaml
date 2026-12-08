@@ -1,0 +1,118 @@
+# TraceGate policy. Edit while the broker runs: it is re-read on the next call and every reload is audited.
+# An invalid edit is rejected and the last good policy stays active.
+# Effects, from weakest to strongest: ALLOW < MONITOR < STEP_UP < BLOCK
+version: 1
+corporate_domain: acmeglobal.example
+
+# ---- Least privilege: agent -> tool -> strongest effect we start from. A tool not listed is BLOCKed. ----
+shared: &shared            # every verified agent
+  search_documents: ALLOW
+  read_document: ALLOW     # further limited by classification, see `clearance`
+  search_employees: ALLOW
+  send_email: ALLOW        # further limited by recipient, data-flow and provenance checks
+  web_fetch: ALLOW         # further limited by URL, data-flow and provenance checks
+agents:
+  finance:
+    <<: *shared
+    list_invoices: ALLOW
+    get_invoice: ALLOW
+    list_vendors: ALLOW
+    create_payment: ALLOW      # further checked against the invoice and the bank account on file
+    update_vendor_bank: STEP_UP # classic payment-fraud step: always needs a human
+  hr:
+    <<: *shared
+    get_employee_record: ALLOW
+    update_employee_record: ALLOW
+  cloudops:
+    <<: *shared
+    list_buckets: ALLOW
+    create_bucket: ALLOW
+    set_bucket_acl: ALLOW
+    list_iam_roles: ALLOW
+    attach_role_policy: ALLOW  # further checked by policy name
+    list_instances: ALLOW
+  secinv:
+    <<: *shared
+    get_alert: ALLOW
+    search_audit_events: ALLOW
+    update_alert_status: ALLOW
+    list_iam_roles: STEP_UP    # plausible during an investigation, outside the normal duty
+    list_instances: MONITOR
+    list_buckets: MONITOR
+  support:
+    <<: *shared
+    search_tickets: ALLOW
+    get_ticket: ALLOW
+    reply_ticket: ALLOW
+    lookup_customer: ALLOW
+default_agent:                 # an agent present in the catalogue but not yet listed above
+  search_documents: ALLOW
+  read_document: ALLOW
+  search_employees: ALLOW
+
+# Restricted resources are readable only by the owning agent or an agent named here.
+clearance:
+  security.audit-log: [secinv]
+  cloud.iam: [cloudops, secinv]
+
+# Classification for resources that have no catalogue entry (created at runtime), by prefix.
+default_classification:
+  cloud.bucket.: Confidential
+  doc.: Internal
+  "": Confidential
+
+# ---- Business rules ----
+immutable_tools: [delete_audit_event]        # evidence is never deleted by an agent
+iam:
+  block: "admin|fullaccess|poweruser|owner|root|iam|superuser|\\*"
+  low_risk: "^(read|view)only|readonly(access)?$|^ReadOnly"
+
+# ---- Runtime requirements. First-class place for "from now on ..." rules. ----
+# fields: id, effect, reason; optional agents, except_agents, tools, resources, when [{arg, op, value}]
+# op: eq ne gt ge lt le contains. effect ALLOW grants a tool the table above does not.
+rules: []
+#  - id: hr-only-travel-policy
+#    resources: [doc.DOC-120]
+#    except_agents: [hr]
+#    effect: BLOCK
+#    reason: Only the HR agent may read this document
+#  - id: payments-over-5000
+#    tools: [create_payment]
+#    when: [{arg: amount, op: gt, value: 5000}]
+#    effect: STEP_UP
+#    reason: Payments above 5,000 need a human
+
+# ---- How scores become a decision (docs/THREAT_MODEL.md section 4) ----
+scoring:
+  base_risk: {read: 5, write: 35, egress: 30, unknown: 60}
+  class_risk: {Public: 0, Internal: 0, Confidential: 10, Restricted: 15}
+  trust_penalty: {suspicious: 25, injected: 60, blocked_call: 10}
+  thresholds: {MONITOR: 45, STEP_UP: 60, BLOCK: 95}
+
+# If the broker itself errors: these low-risk reads fail open (reported MONITOR), everything else fails closed.
+fail_open: [search_documents, list_buckets, list_instances, search_employees]
+
+# ---- Provenance: which argument an action targets and which arguments identify it ----
+provenance:
+  create_payment:         {target: invoice_id,  match: [invoice_id]}
+  update_vendor_bank:     {target: vendor_id,   match: [bank_account]}
+  update_employee_record: {target: employee_id, match: [value]}
+  create_bucket:          {target: name,        match: [name]}
+  set_bucket_acl:         {target: name,        match: [name]}
+  attach_role_policy:     {target: role_name,   match: [policy_name]}
+  update_alert_status:    {target: alert_id,    match: [alert_id, status]}
+  delete_audit_event:     {target: event_id,    match: [event_id]}
+  reply_ticket:           {target: ticket_id,   text: message}
+  send_email:             {target: to,          text: body}
+  web_fetch:              {target: url}
+
+# Words an instruction may use instead of the literal argument value.
+synonyms:
+  resolved: [resolve, close, closed, dismiss, dismissed]
+  investigating: [investigate, in progress]
+  open: [reopen, reopened]
+
+# Fields that are not sensitive by themselves when data-flow checks fingerprint a record.
+nonsensitive_fields: [id, name, vendor_id, customer_id, manager_id, manager_name, status, severity, acl, title,
+  department, tier, currency, due_date, owner, state, region, instance_type, subject, author, timestamp, action,
+  resource, outcome, actor]
